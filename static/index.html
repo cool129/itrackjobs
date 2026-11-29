@@ -65,6 +65,15 @@
 
     * { box-sizing: border-box; }
 
+    /* ---- Account box ---- */
+    .hidden { display: none; }
+    .account-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button.secondary { background: #e5e7eb; color: #1d2330; }
+    .new-key { background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 12px; margin-top: 12px; }
+    .new-key code { display: block; word-break: break-all; font-size: 1.05em; margin: 6px 0; }
+    .warning { color: #b45309; font-size: 0.9em; }
+    .or { color: #6b7280; margin: 12px 0 8px; }
+
     @media (max-width: 600px) {
       input { flex-basis: 100%; }
       form button { width: 100%; }
@@ -82,6 +91,41 @@
       <span class="logo-shine" aria-hidden="true"></span>
     </span>
   </header>
+
+  <!-- 0. Account: sign up, or use a key you already have -->
+  <section class="card" id="account-card">
+    <h2>Welcome to iTrackJobs</h2>
+    <p class="meta">Create a free account to start tracking your job applications.</p>
+    <form id="signup-form">
+      <input id="signup-email" type="email" placeholder="you@example.com" required>
+      <button type="submit">Create account</button>
+    </form>
+
+    <p class="or">Already have a key?</p>
+    <form id="key-form">
+      <input id="key-input" placeholder="Paste your API key" required>
+      <button type="submit" class="secondary">Log in</button>
+    </form>
+    <div id="account-message" class="meta"></div>
+  </section>
+
+  <!-- Shown once, right after sign-up -->
+  <section class="card hidden" id="new-key-card">
+    <div class="new-key">
+      <strong>✅ Account created! Here is your API key:</strong>
+      <code id="new-key"></code>
+      <button type="button" id="copy-key">Copy key</button>
+      <p class="warning">⚠ Save it now (e.g. in a password manager). It will never be shown again.
+        Paste it into the iTrackJobs extension's Settings too.</p>
+      <button type="button" class="secondary" id="key-saved">I've saved it</button>
+    </div>
+  </section>
+
+  <div id="app" class="hidden">
+  <section class="card account-row">
+    <span class="meta">You're logged in.</span>
+    <button type="button" class="secondary" id="logout">Log out</button>
+  </section>
 
   <!-- 1. Form to add a job -->
   <section class="card">
@@ -109,20 +153,24 @@
     </select>
     <div id="job-list">Loading…</div>
   </section>
+  </div>
 </main>
 
 <script>
 const STATUSES = ["Saved", "Applied", "Interview", "Offer", "Rejected", "Ghosted"];
 let allJobs = [];
 
-// ---- API key: ask once, remember in this browser ----
+// ---- API key: remembered in this browser after you sign up or log in ----
 function getApiKey() {
-  let key = localStorage.getItem("itj_api_key");
-  if (!key) {
-    key = prompt("Enter your iTrackJobs API key:");
-    if (key) localStorage.setItem("itj_api_key", key.trim());
-  }
-  return key;
+  return localStorage.getItem("itj_api_key");
+}
+
+// Show the account box (logged out) or the app (logged in)
+function showScreen() {
+  const loggedIn = Boolean(getApiKey());
+  document.getElementById("account-card").classList.toggle("hidden", loggedIn);
+  document.getElementById("app").classList.toggle("hidden", !loggedIn);
+  if (loggedIn) loadJobs();
 }
 
 // ---- One helper for every API call ----
@@ -136,7 +184,9 @@ async function api(path, method = "GET", body = null) {
   const response = await fetch(path, options);
   if (response.status === 401) {
     localStorage.removeItem("itj_api_key");
-    throw new Error("Wrong API key. Refresh the page to try again.");
+    showScreen();
+    document.getElementById("account-message").textContent = "That key didn't work. Try again.";
+    throw new Error("Wrong API key.");
   }
   if (!response.ok) throw new Error("Error " + response.status);
   if (response.status === 204) return null;
@@ -258,8 +308,69 @@ document.getElementById("add-form").addEventListener("submit", async (event) => 
   }
 });
 
+// ---- Create account ----
+document.getElementById("signup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("account-message");
+  message.textContent = "Creating your account…";
+
+  const response = await fetch("/signup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: document.getElementById("signup-email").value }),
+  });
+
+  if (response.status === 409) { message.textContent = "That email already has an account. Log in with your key instead."; return; }
+  if (response.status === 422) { message.textContent = "Please enter a valid email address."; return; }
+  if (!response.ok) { message.textContent = "Error " + response.status + ". Try again."; return; }
+
+  const data = await response.json();
+  localStorage.setItem("itj_api_key", data.api_key);
+  message.textContent = "";
+  event.target.reset();
+
+  document.getElementById("new-key").textContent = data.api_key;   // textContent: safe
+  document.getElementById("new-key-card").classList.remove("hidden");
+  showScreen();
+});
+
+document.getElementById("copy-key").addEventListener("click", async () => {
+  const button = document.getElementById("copy-key");
+  const keyBox = document.getElementById("new-key");
+  try {
+    await navigator.clipboard.writeText(keyBox.textContent);
+    button.textContent = "Copied ✓";
+  } catch {
+    // Copying was blocked: select the key so you can press Ctrl + C yourself
+    window.getSelection().selectAllChildren(keyBox);
+    button.textContent = "Press Ctrl + C to copy";
+  }
+});
+
+// Hide the key once you've saved it (and wipe it from the page)
+document.getElementById("key-saved").addEventListener("click", () => {
+  document.getElementById("new-key").textContent = "";
+  document.getElementById("new-key-card").classList.add("hidden");
+});
+
+// ---- Log in with a key you already have ----
+document.getElementById("key-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  localStorage.setItem("itj_api_key", document.getElementById("key-input").value.trim());
+  event.target.reset();
+  document.getElementById("account-message").textContent = "";
+  showScreen();
+});
+
+// ---- Log out ----
+document.getElementById("logout").addEventListener("click", () => {
+  localStorage.removeItem("itj_api_key");
+  allJobs = [];
+  showScreen();
+});
+
 // ---- Start ----
-loadJobs();
+showScreen();
 </script>
 </body>
 </html>
